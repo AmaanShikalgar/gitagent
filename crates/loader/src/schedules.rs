@@ -372,8 +372,8 @@ pub struct Cron {
     minutes: Vec<u32>,
     hours: Vec<u32>,
     days: Vec<u32>,
-    /// `*` for days of the month: then days of the week alone decide (and
-    /// the other way round), as cron does.
+    /// The days of the month start with `*` (`*` or a step such as `*/2`):
+    /// then a day must match both fields, as cron does, rather than either.
     any_day: bool,
     months: Vec<u32>,
     weekdays: Vec<u32>,
@@ -426,11 +426,13 @@ impl Cron {
             let sod = local.rem_euclid(86_400) as u32;
             let (_, month, day) = civil_from_days(days);
             let weekday = (days + 4).rem_euclid(7) as u32; // 1970-01-01 was a Thursday
-            let day_ok = match (self.any_day, self.any_weekday) {
-                (true, true) => true,
-                (false, true) => self.days.contains(&day),
-                (true, false) => self.weekdays.contains(&weekday),
-                (false, false) => self.days.contains(&day) || self.weekdays.contains(&weekday),
+
+            // As in cron: when either field starts with `*`, both must
+            // match; when both are restricted, either may.
+            let day_ok = if self.any_day || self.any_weekday {
+                self.days.contains(&day) && self.weekdays.contains(&weekday)
+            } else {
+                self.days.contains(&day) || self.weekdays.contains(&weekday)
             };
             if !self.months.contains(&month) || !day_ok {
                 // Skip to the next local midnight.
@@ -677,6 +679,25 @@ mod tests {
         assert_eq!(
             format_unix(c.next_after(friday_noon, 0).unwrap()),
             "2026-10-30T00:00:00Z"
+        );
+        // A step on `*` still limits the days: every other day of the month.
+        let c = Cron::parse("0 9 */2 * *").unwrap();
+        assert_eq!(c.days.first(), Some(&1));
+        assert_eq!(
+            format_unix(c.next_after(friday_noon, 0).unwrap()),
+            "2026-10-25T09:00:00Z"
+        );
+        // Every third day of the week from Sunday: Sunday, Wednesday, Saturday.
+        let c = Cron::parse("0 9 * * */3").unwrap();
+        assert_eq!(
+            format_unix(c.next_after(at("2026-10-25T12:00:00Z"), 0).unwrap()),
+            "2026-10-28T09:00:00Z"
+        );
+        // With a `*` field, both must match: an odd day that is a Monday.
+        let c = Cron::parse("0 9 */2 * mon").unwrap();
+        assert_eq!(
+            format_unix(c.next_after(friday_noon, 0).unwrap()),
+            "2026-11-09T09:00:00Z"
         );
         // Sunday as 7.
         assert_eq!(Cron::parse("0 0 * * 7").unwrap().weekdays, vec![0]);
